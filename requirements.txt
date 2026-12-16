@@ -1,0 +1,11 @@
+-r bot/requirements-files.txt
+cryptography==51.0.0
+Pillow==13.0.0
+PyJWT==2.15.1
+pywin32==312
+qrcode==8.2
+requests==2.34.2
+silk-python==0.2.9
+urllib3==2.8.0
+websocket-client==1.9.2
+xlsxwriter==3.3.5
