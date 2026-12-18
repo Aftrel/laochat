@@ -25,3 +25,4 @@ peer-rooms.json
 vault/*
 !vault/README.md
 !vault/snapshot.age.???
+*.dpapi

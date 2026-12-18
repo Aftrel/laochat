@@ -10,8 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import qrcode
+import deepseek_chat
 from accounts import BASE, ROOT, auth_url, bind_existing, complete_auth, qq_begin, qq_poll, read, save
-from bridge import BOT_NAME, STATUS, GroupBot, get_model, http_error
+from bridge import BOT_NAME, STATUS, GroupBot, get_model, http_error, answer, AMBIENT
 from history import AMBIENT_LINES, RECENT_LINES
 from peer_sync import PEER_CONFIG_PATH
 from run_log import RunLog
@@ -21,6 +22,28 @@ BOT = GroupBot()
 CSRF = secrets.token_urlsafe(32)
 QR = {"image": "", "generation": 0, "message": ""}
 QR_LOCK = threading.RLock()
+PROVIDER_LOCK = threading.Lock()
+
+
+def switch_provider(provider):
+    """Validate before saving. Only the provider selection is stored by the bot."""
+    with PROVIDER_LOCK:
+        if provider == "deepseek":
+            model = deepseek_chat.MODEL
+            probe = json.dumps({"近期群聊": [{"发言人": "测试", "内容": "老chat，1+1等于几？", "本轮": True}],
+                                "当前发言原文": "老chat，1+1等于几？"}, ensure_ascii=False)
+            result = json.loads(answer(probe, model, AMBIENT))
+            if not isinstance(result, dict) or "reply" not in result:
+                raise ValueError("初筛格式验证失败")
+        elif provider == "chatgpt":
+            model = get_model()
+        else:
+            raise ValueError("未知聊天服务")
+        save("chat-provider", {"provider": provider})
+        BOT.model = model
+        STATUS["ai"] = "当前聊天模型 · " + model
+        if BOT.log:
+            BOT.log.service("切换聊天模型", model=model)
 
 
 def start_qr(resume=None):
@@ -97,6 +120,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/login" and self.headers.get("Origin") == BASE:
                 return self.redirect("/")
             return self.send_error(403)
+        if self.path == "/chat-provider":
+            try:
+                switch_provider(fields.get("provider"))
+            except Exception as exc:
+                return self.write_page('<!doctype html><meta charset="utf-8"><p>切换失败，请检查授权、密钥及余额。'
+                                       + html.escape(http_error(exc)) + '</p><a href="/">返回</a>')
+            return self.redirect("/")
         if self.path in ("/image-api", "/audio-api"):
             store = self.path[1:]
             if fields.get("action") == "disable":
@@ -145,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         self.write_page(f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>老 Chat 群聊{title}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>body{{max-width:560px;margin:8vh auto;padding:20px;font:16px/1.7 sans-serif}}input{{width:95%;font:inherit;margin:8px 0 14px}}button{{padding:8px 16px}}form{{margin:14px 0}}</style>
 <h1>群聊{title}</h1><p>{status}</p><p>{detail}</p>
-<p>密钥由 Windows 加密保存在本机。文字聊天继续使用原 ChatGPT 登录。</p><p>{html.escape(error)}</p>
+<p>密钥由 Windows 加密保存在本机。这里的设置不改变聊天模型。</p><p>{html.escape(error)}</p>
 <form action="/{store}" method="post" autocomplete="off"><input type="hidden" name="csrf" value="{CSRF}">
 <label>OpenAI 项目 API 密钥<input name="key" type="password" required maxlength="512" autocomplete="off"></label>
 <button>保存并启用{title}</button></form>{disable}<p><a href="/">返回机器人配置</a></p></html>''')
@@ -173,14 +203,21 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/auth/callback":
             try:
                 STATUS["ai"] = "正在检查授权与模型"
-                BOT.model = complete_auth(dict(parse_qsl(url.query)), check_model=get_model)
-                STATUS["ai"] = "模型可用 · " + BOT.model
+                model = complete_auth(dict(parse_qsl(url.query)), check_model=get_model)
+                with PROVIDER_LOCK:
+                    if BOT.model != deepseek_chat.MODEL:
+                        BOT.model = model
+                STATUS["ai"] = "ChatGPT 授权成功 · " + model
             except Exception as exc:
                 STATUS["ai"] = "授权或模型检查失败 · " + (str(exc) if type(exc) is ValueError else http_error(exc))
             return self.redirect("/")
         if url.path != "/":
             return self.send_error(404)
         ai, qq = bool(read("chatgpt")), bool(read("qq"))
+        using_ds = BOT.model == deepseek_chat.MODEL
+        active = "DeepSeek Flash · 单次判断并回复" if using_ds else "ChatGPT Astra · 已启用的配对群使用 Neon 初筛"
+        target = "chatgpt" if using_ds else "deepseek"
+        switch_label = "切回 ChatGPT + Neon" if using_ds else "验证并切换到 DeepSeek Flash"
         ai_status = STATUS["ai"]
         if ai and ai_status == "等待授权":
             ai_status = "已授权"
@@ -189,8 +226,12 @@ class Handler(BaseHTTPRequestHandler):
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="8">
 <title>QQ 群机器人</title><style>
 *{{box-sizing:border-box}}body{{max-width:620px;margin:8vh auto;padding:0 24px;font:16px/1.6 "Microsoft YaHei",sans-serif;color:#172b38;background:#f7f9f8}}h1{{font-size:32px}}h2{{font-size:19px;margin-top:0}}section{{background:white;border:1px solid #d7dedb;border-radius:12px;padding:18px 22px;margin:14px 0}}p{{margin:7px 0}}form{{margin-top:12px}}button{{background:#145846;color:white;border:0;border-radius:7px;padding:10px 15px;cursor:pointer;font:inherit}}img{{display:block}}
-</style><h1>QQ 群机器人</h1><section><h2>ChatGPT 账号</h2><p>{html.escape(ai_status)}</p>
-<p>在 QQ 里选中并 @ 老chat，同时在这条消息里询问群聊历史，才会把本机留存的本群全部记录发给 OpenAI。其余提问和自主插话按需选取近期及相关发言，使用你授权的 ChatGPT 套餐额度。群里的图片和表情包画面会送去识别，群聊记录保留配文和看图笔记。带 QQ 表情标记的本条附件会按群收藏原图，可直接发回群聊；普通图片只在识别期间进入内存。</p>
+</style><h1>QQ 群机器人</h1><section><h2>当前聊天服务</h2><strong>{active}</strong><p>{html.escape(ai_status)}</p>
+<p>切换会对老chat 所在的所有群生效。DeepSeek 模式读取本机的加密密钥，群聊、相关群史、图片和文件内容按需发给 DeepSeek，按 API 用量计费。自主插话即使保持沉默也有费用。不会自动改用 ChatGPT 或 Neon。</p>
+<form action="/chat-provider" method="post"><input type="hidden" name="csrf" value="{CSRF}">
+<button name="provider" value="{target}">{switch_label}</button></form></section>
+<section><h2>ChatGPT 账号</h2><p>{"已授权" if ai else "等待授权"}</p>
+<p>在 QQ 里选中并 @ 老chat，同时在这条消息里询问群聊历史，才允许把本机留存的本群全部记录发给当前聊天服务。群聊记录保留配文和看图笔记。带 QQ 表情标记的本条附件会按群收藏原图，可直接发回群聊。</p>
 {form("login", "重新授权" if ai else "Continue with ChatGPT")}
 {form("switch-account", "切换 ChatGPT 订阅账号") if ai else ""}
 <p>切换时请在 OpenAI 页面选择目标账号。只有新账号授权成功且支持当前模型后才会切换。生图和原生听音的 API 密钥保持不变。</p></section>
@@ -245,7 +286,10 @@ if __name__ == "__main__":
             raise
     else:
         BOT.log = RunLog(ROOT / "logs")
-        BOT.log.service("老chat启动")
+        if read("chat-provider").get("provider") == "deepseek":
+            BOT.model = deepseek_chat.MODEL
+            STATUS["ai"] = "已选择 · " + BOT.model
+        BOT.log.service("老chat启动", model=BOT.model or "chatgpt")
         semantic_recall.start(BOT.history, ROOT, BOT.log)
         try:
             pairs = json.loads(PEER_CONFIG_PATH.read_text(encoding="utf-8")).get("pairs", [])

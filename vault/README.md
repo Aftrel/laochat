@@ -1,4 +1,6 @@
-# Encrypted snapshot
+# 加密资料库 · 2026-12-16
+
+快照时间为 **2026-12-16 15:47:46（香港时间，UTC+8）**。四个分卷属于同一份快照，内含当时的程序与资料。更新公开代码不会自动更新快照。最新公开代码见 [bot](../bot/)。
 
 The four numbered parts form a single age file. Each authorized identity can decrypt it independently. Keep private keys and the decrypted output outside this checkout. A recipient can read the whole snapshot.
 
